@@ -27,7 +27,7 @@ from lib.ohem_ce_loss import OhemCELoss
 from lib.lr_scheduler import WarmupPolyLrScheduler
 from lib.meters import TimeMeter, AvgMeter
 from lib.logger import setup_logger, print_log_msg
-
+from tools.evaluate import eval_model
 
 
 ## fix all random seeds
@@ -57,7 +57,10 @@ def set_model(lb_ignore=255):
     if not args.finetune_from is None:
         logger.info(f'load pretrained weights from {args.finetune_from}')
         state = torch.load(args.finetune_from,
-            map_location='cpu')
+                           map_location='cpu',
+                           weights_only=False)
+        if 'state_dict' in state:
+            state = state['state_dict']
         # need to update pidnet states
         keys = list(state.keys())
         for key in keys:
@@ -72,7 +75,7 @@ def set_model(lb_ignore=255):
                 state[new_key] = state.pop(key)
 
 
-        msg = net.load_state_dict(state, strict=False)
+        msg = net.load_state_dict(state, strict=True)
         logger.info('\tmissing keys: ' + json.dumps(msg.missing_keys))
         logger.info('\tunexpected keys: ' + json.dumps(msg.unexpected_keys))
     if cfg.use_sync_bn: net = nn.SyncBatchNorm.convert_sync_batchnorm(net)
@@ -106,12 +109,21 @@ def set_optimizer(model):
             {'params': wd_params, },
             {'params': non_wd_params, 'weight_decay': 0},
         ]
-    optim = torch.optim.SGD(
-        params_list,
-        lr=cfg.lr_start,
-        momentum=0.9,
-        weight_decay=cfg.weight_decay,
-    )
+    optim = torch.optim.AdamW([
+        {"params": wd_params, "weight_decay": 0.01},
+        {"params": nowd_params, "weight_decay": 0.0},
+        {"params": lr_mul_wd_params, "lr": 1e-3, "weight_decay": 0.01},
+        {"params": lr_mul_nowd_params, "lr": 1e-3, "weight_decay": 0.0},
+    ], lr=1e-3)
+    # optim = torch.optim.Adam(
+    #     params_list,
+    #     weight_decay=cfg.weight_decay)
+    # optim = torch.optim.SGD(
+    #     params_list,
+    #     lr=cfg.lr_start,
+    #     momentum=0.9,
+    #     weight_decay=cfg.weight_decay,
+    # )
     return optim
 
 
@@ -158,9 +170,9 @@ def train():
     time_meter, loss_meter, loss_pre_meter, loss_aux_meters = set_meters()
 
     ## lr scheduler
-    lr_schdr = WarmupPolyLrScheduler(optim, power=0.9,
-        max_iter=cfg.max_iter, warmup_iter=cfg.warmup_iters,
-        warmup_ratio=0.1, warmup='exp', last_epoch=-1,)
+    # lr_schdr = WarmupPolyLrScheduler(optim, power=0.9,
+    #     max_iter=cfg.max_iter, warmup_iter=cfg.warmup_iters,
+    #     warmup_ratio=0.1, warmup='exp', last_epoch=-1,)
 
     ## train loop
     for it, (im, lb) in enumerate(dl):
@@ -171,9 +183,18 @@ def train():
         optim.zero_grad()
         with amp.autocast(enabled=cfg.use_fp16):
             logits = net(im)
-            loss_pre = criteria_pre(logits, lb)
-            # loss_aux = [crit(lgt, lb) for crit, lgt in zip(criteria_aux, logits_aux)]
-            loss = loss_pre# + sum(loss_aux)
+            if 'bisenet' in cfg.model_type:
+                logits_pre, *logits_aux = logits
+                loss_pre = criteria_pre(logits_pre, lb)
+                # the zero index is because even in train mode, will return a second
+                # output of None
+                loss_aux = [crit(lgt[0], lb) for crit, lgt in zip(criteria_aux, logits_aux)]
+                loss = loss_pre + sum(loss_aux)
+            else:
+                # print(logits.shape)
+                # print(lb.shape)
+                loss_pre = criteria_pre(logits, lb)
+                loss = loss_pre# + sum(loss_aux)
         scaler.scale(loss).backward()
         scaler.step(optim)
         scaler.update()
@@ -185,13 +206,19 @@ def train():
         # _ = [mter.update(lss.item()) for mter, lss in zip(loss_aux_meters, loss_aux)]
 
         ## print training log message
-        if (it + 1) % 1 == 0:
-            lr = lr_schdr.get_lr()
-            lr = sum(lr) / len(lr)
+        if (it + 1) % 10 == 0:
+            # lr = lr_schdr.get_lr()
+            # lr = sum(lr) / len(lr)
             print_log_msg(
-                it, cfg.max_iter, lr, time_meter, loss_meter,
+                it, cfg.max_iter, 1e-3, time_meter, loss_meter,
                 None, loss_pre_meter, None)
-        lr_schdr.step()
+        # lr_schdr.step()
+
+        if (it +1 ) % 500 == 0:
+            with torch.no_grad():
+                iou_heads, iou_content, f1_heads, f1_content = eval_model(cfg, net)
+                print('\n' + tabulate(iou_content, headers=iou_heads, tablefmt='orgtbl'))
+            net.train()
 
     ## dump the final model and evaluate the result
     save_pth = osp.join(cfg.respth, f'{cfg.model_type}_{cfg.dataset}_model_final.pth')

@@ -120,11 +120,12 @@ def update_state_bisenetv1(state):
 
 def update_state_enet(state):
     # actually don't need to do anything here for bisenetv1 :)
-    state_dict = state['state_dict']
+    if 'state_dict' in  state.keys():
+        state = state['state_dict']
     # if state_dict['transposed_conv.weight'].shape[1] == 20:
     #     state_dict['transposed_conv.weight'] =  state_dict['transposed_conv.weight'][:, 1::, :, :]
     # print(state_dict['transposed_conv.weight'].shape)
-    return state_dict
+    return state
 
 
 def update_state_pidnet(state):

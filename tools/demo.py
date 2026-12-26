@@ -27,6 +27,10 @@ from collections import namedtuple
 
 import mmcv
 
+import torchvision.transforms as transforms
+
+
+HALF = False
 
 def show_result(seg, img, palette,
                 opacity=0.5, show=False, out_file=None, win_name=None, wait_time=None):
@@ -241,12 +245,16 @@ parse.add_argument('--img-path', dest='img_path', type=str, default='./example.p
 args = parse.parse_args()
 cfg = set_cfg_from_file(args.config)
 
-
 palette = np.random.randint(0, 256, (256, 3), dtype=np.uint8)
 
 # define model
 net = model_factory[cfg.model_type](cfg.n_cats, aux_mode='eval_bayes')
-net.load_state_dict(torch.load(args.weight_path, map_location='cpu'), strict=False)
+net.load_state_dict(torch.load(args.weight_path, map_location='cpu'), strict=True)
+net = net
+
+if HALF:
+    net = net.half()
+
 # weight_var = torch.load('weight_var.pt')
 # bias_var = torch.load('bias_var.pt')
 
@@ -256,22 +264,43 @@ print(net)
 net.eval()
 net.cuda()
 
-# prepare data
-to_tensor = T.ToTensor(
-    mean=(0.3257, 0.3690, 0.3223), # city, rgb
-    std=(0.2112, 0.2148, 0.2115),
-)
-im = cv2.imread(args.img_path)[:, :, ::-1]
-# im = im[0:800, :, :]
-im = to_tensor(dict(im=im, lb=None))['im'].unsqueeze(0).cuda()
 
+# cfg.n_cats = 19
+
+im = cv2.imread(args.img_path)[:, :, ::-1]
+# resize = transforms.Resize((512, 1024))
+# to_tensor = transforms.ToTensor()
+# im_np = resize(to_tensor(im.copy())).detach().cpu().squeeze().numpy().transpose(1, 2, 0)
+# print(im_np.shape)
+# cv2.imwrite('./test_im.jpg', im_np)
+# print('saved image')
+# import time
+# time.sleep(10)
+
+# prepare data
+if cfg.model_type == 'enet' and cfg.dataset == 'ENetCityScapes':
+    to_tensor = transforms.ToTensor()
+    im = to_tensor(im.copy()).unsqueeze(0).cuda()
+else:
+    to_tensor = T.ToTensor(
+        mean=(0.3257, 0.3690, 0.3223), # city, rgb
+        std=(0.2112, 0.2148, 0.2115),
+    )
+    im = to_tensor(dict(im=im, lb=None))['im'].unsqueeze(0).cuda()
+
+
+# im = im[0:800, :, :]
 # shape divisor
 org_size = im.size()[2:]
-new_size = [math.ceil(el / 32) * 32 for el in im.size()[2:]]
+# new_size = [math.ceil(el / 32) * 32 for el in im.size()[2:]]
+new_size = [math.ceil(el / 32) * 16 for el in im.size()[2:]]
 print('new size', new_size)
 
 # inference
 im = F.interpolate(im, size=new_size, align_corners=False, mode='bilinear')
+im = im
+if HALF:
+    im = im.half()
 print(im.shape)
 out_mean = 0.0
 out_entropy = 0.0
@@ -284,17 +313,19 @@ logit_dir = osp.abspath(osp.join(f'./{cfg.model_type}_figs', cfg.dataset, 'logit
 check_mkdir(logit_dir)
 
 plt.figure()
-for i in range(19):
-    out_var_class = logit_var[0, i, :, :]
-    plt.imshow(torch.squeeze(out_var_class / torch.max(out_var_class)).cpu().numpy())
-    plt.title(labels[i].name)
-    plt.savefig(f'var_{i}.png')
-    plt.clf()
-    out_class = F.softmax(logit_mean, dim=1)[0, i, :, :].cpu().numpy()
-    plt.imshow(np.squeeze(out_class))
-    plt.title(labels[i].name)
-    plt.savefig(osp.join(logit_dir, f'im_{i}.png'))
-    plt.clf()
+print(cfg.n_cats)
+# for i in range(cfg.n_cats):
+#     print(i)
+#     out_var_class = logit_var[0, i, :, :]
+#     plt.imshow(torch.squeeze(out_var_class / torch.max(out_var_class)).cpu().numpy())
+#     # plt.title(labels[i].name)
+#     plt.savefig(f'var_{i}.jpg')
+#     plt.clf()
+#     out_class = F.softmax(logit_mean, dim=1)[0, i, :, :].cpu().numpy()
+#     plt.imshow(np.squeeze(out_class))
+#     # plt.title(labels[i].name)
+#     plt.savefig(osp.join(logit_dir, f'im_{i}.jpg'))
+#     plt.clf()
 
 
 out = F.softmax(torch.Tensor(logit_mean), dim=1).double()
@@ -319,46 +350,150 @@ print('here')
 print(im.shape)
 print(out.shape)
 # the swapaxes is to make it in W x H x C
-show_result(out, im.cpu().numpy().squeeze().swapaxes(0,2).swapaxes(0,1), palette, out_file=osp.join(decision_dir, 'pred_col.png' ))
+show_result(out, im.cpu().numpy().squeeze().swapaxes(0,2).swapaxes(0,1), palette, out_file=osp.join(decision_dir, 'pred_col.jpg' ))
 shutil.copyfile(args.img_path, osp.join(decision_dir, 'im' + pathlib.Path(args.img_path).suffix))
 
 plt.imshow(out_entropy)# / np.max(out_entropy))
 # plt.title('entropy')
 ax = plt.gca()
 ax.set_axis_off()
-plt.savefig(osp.join(decision_dir, f'entropy.png'),bbox_inches='tight', pad_inches=0)
+plt.savefig(osp.join(decision_dir, f'entropy.jpg'),bbox_inches='tight', pad_inches=0)
 plt.clf()
 
 # cv2.imwrite(osp.join(decision_dir, 'entropy.jpg' ),out_entropy / np.max(out_entropy))
 
 
 # now have a look at the uncertainty propegation stuff
-adf_softmax = ADFSoftmax()
-s_mean, s_var = adf_softmax(logit_mean, logit_var)
+if HALF:
+    adf_softmax = ADFSoftmax(min_variance=1e-3).half()
+    s_mean, s_var = adf_softmax(logit_mean.half(), logit_var.half())
+else:
+    adf_softmax = ADFSoftmax(min_variance=1e-3)
+    s_mean, s_var = adf_softmax(logit_mean, logit_var)
 
-for i in range(19):
-    s_var_class = s_var[0, i, :, :]
-    plt.imshow(torch.squeeze(s_var_class ).cpu().numpy())
-    plt.title(labels[i].name)
-    plt.savefig(osp.join(decision_dir, f'var_{i}.png'))
-    plt.clf()
+print(logit_mean)
+print(logit_var)
+def sigmoid(z):
+    return 1/(1 + np.exp(-z))
+
+# for i in range(cfg.n_cats):
+#     s_var_class = s_var[0, i, :, :]
+#     s_mean_class = s_mean[0, i, :, :]
+#     print(f'decision var - max = {torch.max(s_var_class)}  mean = {torch.mean(s_var_class)}  min = {torch.min(s_var_class)}')
+#     print(f'decision mean - max = {torch.max(s_mean_class)}  mean = {torch.mean(s_mean_class)}  min = {torch.min(s_mean_class)}')
+#     # m = np.log(1.1) / torch.max(s_var_class).cpu().numpy()
+#     # plt.imshow(np.log(1000 * torch.squeeze(s_var_class).cpu().numpy().astype(np.float64)))
+#     plt.imshow(torch.squeeze(torch.sqrt(s_var_class)).cpu().numpy().astype(np.float64), cmap='plasma')
+#     # print(np.max(np.log(10.0 * torch.squeeze(s_var_class).cpu().numpy().astype(np.float64))))
+#     c = 1 / (1 + np.log(torch.max(s_var_class).cpu().numpy()))
+#     m = torch.max(s_var_class).cpu().numpy().astype(np.float64)
+#     # plt.imshow(np.exp(c * np.log(torch.squeeze(s_var_class).cpu().numpy().astype(np.float64))))
+#     # plt.imshow((255 * torch.squeeze(s_var_class).cpu().numpy().astype(np.float64) / m).astype(int), cmap='bwr')
+#     # plt.imshow(sigmoid(torch.squeeze(s_var_class).cpu().numpy().astype(np.float64) / m), cmap='bwr')
+#     # plt.title(labels[i].name)
+#     plt.savefig(osp.join(decision_dir, f'var_{i}.jpg'))
+#     plt.clf()
+#     s_mean_class = s_mean[0, i, :, :]
+#     plt.imshow(np.squeeze(s_mean_class.cpu().numpy()))
+#     # plt.title(labels[i].name)
+#     plt.savefig(osp.join(decision_dir, f'im_{i}.jpg'))
+#     plt.clf()
 
 # class conditional variance for class of interest
-s_var_class = s_var[0, 4, :, :]
-plt.imshow(torch.squeeze(s_var_class ).cpu().numpy())
+
+# for camvid
+# 
+# s_var_class = s_var[0, 0, :, :]
+# plt.imshow(torch.squeeze(s_var_class).cpu().numpy(), cmap='plasma')
+# ax = plt.gca()
+# ax.set_axis_off()
+# plt.savefig(osp.join(decision_dir, f'var_bicycle_car.png'),bbox_inches='tight', pad_inches=0)
+# plt.clf()
+
+
+# cityscapes
+
+# s_var_class = s_var[0, 13, :, :]
+# plt.imshow(torch.squeeze(s_var_class).cpu().numpy(), cmap='plasma')
+# ax = plt.gca()
+# ax.set_axis_off()
+# plt.savefig(osp.join(decision_dir, f'var_class_car.jpg'),bbox_inches='tight', pad_inches=0)
+# plt.clf()
+#
+# s_var_class = s_var[0, 1, :, :]
+# plt.imshow(torch.squeeze(s_var_class).cpu().numpy(), cmap='plasma')
+# ax = plt.gca()
+# ax.set_axis_off()
+# plt.savefig(osp.join(decision_dir, f'var_class_building.jpg'),bbox_inches='tight', pad_inches=0)
+# plt.clf()
+#
+#
+# s_var_class = s_var[0, 8, :, :]
+# plt.imshow(torch.squeeze(s_var_class).cpu().numpy(), cmap='plasma')
+# ax = plt.gca()
+# ax.set_axis_off()
+# plt.savefig(osp.join(decision_dir, f'var_class_vegetation.jpg'),bbox_inches='tight', pad_inches=0)
+# plt.clf()
+#
+# s_var_class = s_var[0, 0, :, :]
+# plt.imshow(torch.squeeze(s_var_class).cpu().numpy(), cmap='plasma')
+# ax = plt.gca()
+# ax.set_axis_off()
+# plt.savefig(osp.join(decision_dir, f'var_class_road.jpg'),bbox_inches='tight', pad_inches=0)
+# plt.clf()
+#
+# s_var_class = s_var[0, 14, :, :]
+# plt.imshow(torch.squeeze(s_var_class).cpu().numpy(), cmap='plasma')
+# ax = plt.gca()
+# ax.set_axis_off()
+# plt.savefig(osp.join(decision_dir, f'var_truck_road.jpg'),bbox_inches='tight', pad_inches=0)
+# plt.clf()
+
+
+# coco
+s_var_class = s_var[0, 18, :, :]
+plt.imshow(torch.squeeze(s_var_class).cpu().numpy(), cmap='plasma')
 ax = plt.gca()
 ax.set_axis_off()
-plt.savefig(osp.join(decision_dir, f'var_class.png'),bbox_inches='tight', pad_inches=0)
+plt.savefig(osp.join(decision_dir, f'var_dog.jpg'),bbox_inches='tight', pad_inches=0)
 plt.clf()
 
 
+# coco
+s_var_class = s_var[0, 34, :, :]
+plt.imshow(torch.squeeze(s_var_class).cpu().numpy(), cmap='plasma')
+ax = plt.gca()
+ax.set_axis_off()
+plt.savefig(osp.join(decision_dir, f'var_frisbee.jpg'),bbox_inches='tight', pad_inches=0)
+plt.clf()
+
+s_var_class = s_var[0, 3, :, :]
+plt.imshow(torch.squeeze(s_var_class).cpu().numpy(), cmap='plasma')
+ax = plt.gca()
+ax.set_axis_off()
+plt.savefig(osp.join(decision_dir, f'var_car.jpg'),bbox_inches='tight', pad_inches=0)
+plt.clf()
+
+
+
+
+# ade20k
+# s_var_class = s_var[0, 1, :, :]
+# plt.imshow(torch.squeeze(s_var_class).cpu().numpy(), cmap='plasma')
+# ax = plt.gca()
+# ax.set_axis_off()
+# plt.savefig(osp.join(decision_dir, f'pred_class_plasma.jpg'),bbox_inches='tight', pad_inches=0)
+# plt.clf()
+
 # lets also get the gaussian entropy here
-decision_gaussian_entropy = 0.5 * torch.log(torch.abs(torch.prod(s_var.double(), 1))).squeeze().cpu().numpy()
+decision_gaussian_entropy = 0.5 * torch.sum(torch.log(torch.abs(s_var.double())), 1).squeeze().cpu().numpy()
+
+# decision_gaussian_entropy = 0.5 * torch.log(torch.abs(torch.prod(s_var.double(), 1))).squeeze().cpu().numpy()
 plt.imshow(decision_gaussian_entropy)# / np.max(decision_gaussian_entropy))
 ax = plt.gca()
 ax.set_axis_off()
 # plt.title('decision entropy')
-plt.savefig(osp.join(decision_dir, f'gaussian_entropy.png'), bbox_inches='tight', pad_inches=0)
+plt.savefig(osp.join(decision_dir, f'gaussian_entropy.jpg'), bbox_inches='tight', pad_inches=0)
 plt.clf()
 
 logit_dir = osp.abspath(osp.join(f'./{cfg.model_type}_figs', cfg.dataset, 'logit'))
@@ -374,12 +509,16 @@ plt.imshow(logit_entropy / np.max(logit_entropy), cmap='Greys')
 print(np.max(logit_entropy))
 ax = plt.gca()
 ax.set_axis_off()
-plt.savefig(osp.join(logit_dir, f'entropy.png'), bbox_inches='tight', pad_inches=0)
+plt.savefig(osp.join(logit_dir, f'entropy.jpg'), bbox_inches='tight', pad_inches=0)
 plt.clf()
 
-for i in range(19):
-    logit_var_class = logit_var[0, i, :, :]
-    plt.imshow(torch.squeeze(logit_var_class ).cpu().numpy())
-    plt.title(labels[i].name)
-    plt.savefig(osp.join(logit_dir, f'var_{i}.png'))
-    plt.clf()
+max_plot = 19
+# for i in range(np.minimum(cfg.n_cats, max_plot)):
+#     logit_var_class = logit_var[0, i, :, :]
+#     logit_mean_class = logit_mean[0, i, :, :]
+#     print(f'logit var - max = {torch.max(logit_var_class)}  mean = {torch.mean(logit_var_class)}  min = {torch.min(logit_var_class)}')
+#     print(f'logit mu - max = {torch.max(logit_mean_class)}  mean = {torch.mean(logit_mean_class)}  min = {torch.min(logit_mean_class)}')
+#     plt.imshow(torch.squeeze(logit_var_class ).cpu().numpy())
+#     # plt.title(labels[i].name)
+#     # plt.savefig(osp.join(logit_dir, f'var_{i}.png'))
+#     plt.clf()

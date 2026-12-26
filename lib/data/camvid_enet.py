@@ -88,15 +88,15 @@ class ENetCamVid(data.Dataset):
     """
     # Training dataset root folders
     train_folder = 'train'
-    train_lbl_folder = 'trainannot'
+    train_lbl_folder = 'train_labels'
 
     # Validation dataset root folders
     val_folder = 'val'
-    val_lbl_folder = 'valannot'
+    val_lbl_folder = 'val_labels'
 
     # Test dataset root folders
     test_folder = 'test'
-    test_lbl_folder = 'testannot'
+    test_lbl_folder = 'test_labels'
 
     # Images extension
     img_extension = '.png'
@@ -192,6 +192,7 @@ class ENetCamVid(data.Dataset):
         if self.label_transform is not None:
             label = self.label_transform(label)
 
+        label = label.argmax(dim=0).long()
         return img, label
 
     def __len__(self):

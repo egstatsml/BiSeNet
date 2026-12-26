@@ -5,82 +5,46 @@ import numpy as np
 
 import time
 
-
 class ADFSoftmax(nn.Module):
-    def __init__(self, dim=1, min_variance=1e-4):
-        super(ADFSoftmax, self).__init__()
+    def __init__(self, dim=1, max_variance=8.0, expm1_threshold=0.5, min_variance=1e-6):
+        super().__init__()
         self.dim = dim
         self.min_variance = min_variance
+        self.expm1_threshold = expm1_threshold
 
     def keep_variance(self, x):
-        return torch.clamp(x, min=self.min_variance, max=None)
-        # return x + self.min_variance
+            return torch.clamp(x, min=self.min_variance, max=None)
 
+    def expm1(self, x, eps=1e-2):
+        small = torch.abs(x) < eps
+        # 5th-order Taylor series
+        taylor = x * (
+            1
+            + x * (
+                0.5
+                + x * (
+                    1.0 / 6.0
+                    + x * (
+                        1.0 / 24.0
+                        + x * (1.0 / 120.0)
+                    )
+                )
+            )
+        )
+        return torch.where(small, taylor, torch.exp(x) - 1.0)
 
-    # def forward(self, features_mean, features_variance, eps=1e-5):
-    #     """Softmax function applied to a multivariate Gaussian distribution.
-    #     It works under the assumption that features_mean and features_variance
-    #     are the parameters of a the indepent gaussians that contribute to the
-    #     multivariate gaussian.
-    #     Mean and variance of the log-normal distribution are computed following
-    #     https://en.wikipedia.org/wiki/Log-normal_distribution."""
-    #     # make sure the minumum variance is present
-    #     features_variance = self.keep_variance(features_variance)
-    #     log_gaussian_mean = features_mean + 0.5 * features_variance
-    #     log_gaussian_variance = 2 * log_gaussian_mean
-
-    #     log_gaussian_mean = torch.exp(log_gaussian_mean)
-    #     log_gaussian_variance = torch.exp(log_gaussian_variance)
-    #     log_gaussian_variance = log_gaussian_variance*(torch.exp(features_variance)-1)
-
-    #     constant = torch.sum(log_gaussian_mean, dim=self.dim) + eps
-    #     constant = constant.unsqueeze(self.dim)
-    #     outputs_mean = log_gaussian_mean/constant
-    #     outputs_variance = log_gaussian_variance/(constant**2)
-
-    #     # again make sure output variance is kept
-    #     outputs_variance = self.keep_variance(outputs_variance)
-    #     return outputs_mean, outputs_variance
-
-    def forward(self, features_mean, features_variance, eps=1e-5):
-        """Softmax function applied to a multivariate Gaussian distribution.
-        It works under the assumption that features_mean and features_variance
-        are the parameters of a the indepent gaussians that contribute to the
-        multivariate gaussian.
-        Mean and variance of the log-normal distribution are computed following
-        https://en.wikipedia.org/wiki/Log-normal_distribution."""
-        # make sure the minumum variance is present
-        # import time
-        # time.sleep(10)
-        # print(features_variance)
-        features_variance = self.keep_variance(features_variance)
-        # print(np.sum(features_variance.cpu().numpy() < 0))
-        log_gaussian_mean = features_mean + 0.5 * features_variance
-        log_gaussian_variance = 2 * log_gaussian_mean
-        # print('max input var', torch.max(features_variance))
-        # print('mean input var', torch.mean(features_variance))
-        # time.sleep(10)
-        log_gaussian_mean = torch.exp(log_gaussian_mean)
-        log_gaussian_variance = torch.exp(log_gaussian_variance)
-        log_gaussian_variance = log_gaussian_variance*(torch.exp(features_variance)-1)
-        # now find the mean and variance of the denominator of the softmax
-        denominator_mean = torch.sum(log_gaussian_mean, dim=self.dim, keepdim=True)
-        denominator_variance = torch.sum(log_gaussian_variance, dim=self.dim, keepdim=True)
-        # now approximate the mean and variance of this using taylor expansion approx.
-        outputs_mean = log_gaussian_mean / (denominator_mean + eps)
-        # print(denominator_variance)
-        # print(denominator_variance.shape)
-        # print(log_gaussian_variance)
-        # time.sleep(10 )
-        # print(np.sum(log_gaussian_variance.cpu().numpy() < 0))
-        # print(np.sum(denominator_variance.cpu().numpy() < 0))
-        # print(np.sum(( log_gaussian_variance + denominator_variance).cpu().numpy() < 0))
-        # time.sleep(10 )
-        outputs_variance = outputs_mean * torch.sqrt(log_gaussian_variance + denominator_variance + eps)
-        # constant = torch.sum(log_gaussian_mean, dim=self.dim) + eps
-        # constant = constant.unsqueeze(self.dim)
-        # outputs_mean = log_gaussian_mean/constant
-        # outputs_variance = log_gaussian_variance/(constant**2)
-        # again make sure output variance is kept
-        outputs_variance = self.keep_variance(outputs_variance)
-        return outputs_mean, outputs_variance
+    def forward(self, mu: torch.Tensor, s2: torch.Tensor):
+        s2 = self.keep_variance(s2)
+        m = mu + 0.5 * s2                          # log of log-normal means
+        max_vals, _ = torch.max(m, self.dim, keepdim=True)
+        w = torch.exp(m - max_vals)   # in (0, 1], max = 1
+        mu_d = w.sum(dim=self.dim, keepdim=True)                 # in [1, K]
+        mean = w / mu_d                                      # = softmax(m)
+        cv2_j = self.expm1(s2)                    # Var[y_j]/E[y_j]^2, mu-free
+        var_d = (w * w * cv2_j).sum(dim=self.dim, keepdim=True)
+        cv2_d = var_d / (mu_d * mu_d)              # Var[d]/E[d]^2
+        rel = cv2_j + cv2_d
+        # y_j also appears in the denominator: Cov(y_j, d) = Var(y_j)
+        rel = rel - 2.0 * w * cv2_j / mu_d
+        var = mean * mean * rel                    # [34]: (mu_j/mu_d)^2 (CV_j^2 + CV_d^2)
+        return mean, var

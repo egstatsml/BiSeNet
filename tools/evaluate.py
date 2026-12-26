@@ -80,16 +80,24 @@ class Metrics(object):
     def update(self, preds, label):
         keep = label != self.lb_ignore
         preds, label = preds[keep], label[keep]
-        try:
-            self.confusion += torch.bincount(
-                    label * self.n_classes + preds,
-                    minlength=self.n_classes ** 2
-                    ).view(self.n_classes, self.n_classes)
-        except RuntimeError as e:
-            print('WARNING: found invalid shape in eval')
-            print('preds.shape', preds.shape)
-            print('label.shape,', label.shape)
-
+        print(preds)
+        preds = preds.type(torch.int32)
+                           
+        self.confusion += torch.bincount(
+            label * self.n_classes + preds,
+            minlength=self.n_classes ** 2
+        ).view(self.n_classes, self.n_classes)
+        # try:
+        #     self.confusion += torch.bincount(
+        #             label * self.n_classes + preds,
+        #             minlength=self.n_classes ** 2
+        #             ).view(self.n_classes, self.n_classes)
+        # except RuntimeError as e:
+        #     print('WARNING: found invalid shape in eval')
+        #     print('preds.shape', preds.shape)
+        #     print('label.shape,', label.shape)
+        #     print(e)
+            
     @torch.no_grad()
     def compute_metrics(self,):
         if dist.is_initialized():
@@ -160,6 +168,8 @@ class MscEvalV0(object):
             imgs = self.sp(imgs)
             N, _, H, W = imgs.shape
             label = label.squeeze(1).cuda()
+            label = label.half()
+            imgs = imgs.half()
             size = label.size()[-2:]
             probs = torch.zeros(
                     (N, n_classes, *size),
@@ -169,8 +179,8 @@ class MscEvalV0(object):
                 sH, sW = get_round_size((sH, sW))
                 im_sc = F.interpolate(imgs, size=(sH, sW),
                         mode='bilinear', align_corners=True)
-
                 im_sc = im_sc.cuda()
+                im_sc = im_sc.half()
                 logits = get_logit(net, im_sc)
 
                 logits = F.interpolate(logits, size=size,
@@ -188,7 +198,6 @@ class MscEvalV0(object):
 
         metric_dict = self.metric_observer.compute_metrics()
         return metric_dict
-
 
 
 class MscEvalCrop(object):
@@ -212,7 +221,6 @@ class MscEvalCrop(object):
 
         self.cropsize = cropsize if isinstance(cropsize, (list, tuple)) else (cropsize, cropsize)
         self.cropstride = cropstride
-
 
     def pad_tensor(self, inten):
         N, C, H, W = inten.size()
@@ -317,8 +325,8 @@ def print_res_table(tname, heads, weights, metric, cat_metric):
 
 @torch.no_grad()
 def eval_model(cfg, net):
-    org_aux = net.aux_mode
-    net.aux_mode = 'eval'#_bayes_prob'
+    # org_aux = net.aux_mode
+    # net.aux_mode = 'eval'#_bayes_prob'
     net.eval()
 
     is_dist = dist.is_initialized()
@@ -337,6 +345,7 @@ def eval_model(cfg, net):
 
     single_scale = MscEvalV0(
             n_classes=cfg.n_cats,
+            # scales=(0.5, ),
             scales=(1., ),
             flip=False,
             lb_ignore=lb_ignore,
@@ -416,7 +425,7 @@ def eval_model(cfg, net):
     f1_heads, f1_content = print_res_table('f1 score', heads,
             weights, metric, f1_scores)
 
-    net.aux_mode = org_aux
+    # net.aux_mode = org_aux
     return iou_heads, iou_content, f1_heads, f1_content
 
 
@@ -428,7 +437,8 @@ def evaluate(cfg, weight_pth, mode):
     net = model_factory[cfg.model_type](cfg.n_cats, aux_mode=mode)
     net.load_state_dict(torch.load(weight_pth, map_location='cpu'), strict=False)
     net.cuda()
-
+    # with torch.autocast('cuda', dtype=torch.float16):
+    net.half()
     #  if dist.is_initialized():
     #      local_rank = dist.get_rank()
     #      net = nn.parallel.DistributedDataParallel(

@@ -115,19 +115,19 @@ class BaseDataset(data.Dataset):
     def gen_sample(self, image, label,
                    multi_scale=True, is_flip=True, edge_pad=True, edge_size=4, city=True):
 
-        if multi_scale:
-            rand_scale = 0.5 + random.randint(0, self.scale_factor) / 10.0
-            image, label, edge = self.multi_scale_aug(image, label, None,
-                                                rand_scale=rand_scale)
+        # if multi_scale:
+        #     rand_scale = 0.5 + random.randint(0, self.scale_factor) / 10.0
+        #     image, label, edge = self.multi_scale_aug(image, label, None,
+        #                                         rand_scale=rand_scale)
 
         image = self.input_transform(image, city=city)
         label = self.label_transform(label)
         image = image.transpose((2, 0, 1))
 
-        if is_flip:
-            flip = np.random.choice(2) * 2 - 1
-            image = image[:, :, ::flip]
-            label = label[:, ::flip]
+        # if is_flip:
+        #     flip = np.random.choice(2) * 2 - 1
+        #     image = image[:, :, ::flip]
+        #     label = label[:, ::flip]
 
         return image, label
 
@@ -165,13 +165,14 @@ class PIDNetCityScapes(BaseDataset):
                  ignore_label=255,
                  base_size=2048,
                  crop_size=(512, 1024),
+                 # crop_size=(1024, 2048),
                  scale_factor=16,
                  mean=[0.485, 0.456, 0.406],
                  std=[0.229, 0.224, 0.225],
                  bd_dilate_size=4):
         super(PIDNetCityScapes, self).__init__(ignore_label, base_size,
                 crop_size, scale_factor, mean, std,)
-
+        # self.crop_size = [1024, 2048]
         self.root = root
         self.list_path = list_path
         self.num_classes = num_classes
@@ -181,7 +182,6 @@ class PIDNetCityScapes(BaseDataset):
         self.flip = flip
 
         self.img_list = [line.strip().split() for line in open(list_path)]
-
         self.files = self.read_files()
 
         self.label_mapping = {-1: ignore_label, 0: ignore_label,
@@ -255,9 +255,8 @@ class PIDNetCityScapes(BaseDataset):
                                        self.multi_scale, self.flip, edge_size=self.bd_dilate_size)
         label = label.astype(np.int32)
         # return image.copy(), label.copy()#, edge.copy(), np.array(size), name
-        print(image.shape)
-        import time
-        time.sleep(10)
+        # import time
+        # time.sleep(10)
         return torch.as_tensor(image.copy()), torch.as_tensor(label.copy()).type(torch.LongTensor)
 
     def single_scale_inference(self, config, model, image):

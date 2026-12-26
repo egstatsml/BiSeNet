@@ -2,7 +2,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import torch.utils.model_zoo as modelzoo
-from bayesian_torch.layers import Conv2dReparameterization, Conv2dFlipout
+# from bayesian_torch.layers import Conv2dReparameterization, Conv2dFlipout
 from lib.models.adf import ADFSoftmax
 
 backbone_url = 'https://github.com/CoinCheung/BiSeNet/releases/download/0.0.0/backbone_v2.pth'
@@ -316,7 +316,7 @@ class SegmentHead(nn.Module):
         if self.aux:
             # if is  an aux layer, need to return just the logit
             aux_out = self.upsample(feat)
-            return aux_out
+            return aux_out, None
         # otherwise we aren't in an auxilliary layer, and we are on the output of the model
         # and either want to return the output logit, or the output probability
         elif return_var:
@@ -357,7 +357,7 @@ class BayesSegmentHead(nn.Module):
                 ConvBNReLU(mid_chan, mid_chan2, 3, stride=1)
                 ) if aux else nn.Identity()
         # self.conv_bayes = Conv2dReparameterization(mid_chan2,  out_chan, 1, 1, 0, bias=True)
-        self.conv_bayes = nn.Conv2d(mid_chan2,  out_chan, 1, 1, 0, bias=True)
+        self.conv_bayes = nn.Conv2d(mid_chan2, out_chan, 1, 1, 0, bias=True)
         self.upscale_output = nn.Upsample(scale_factor=up_factor, mode='bilinear', align_corners=False)
 
     def forward(self, x):

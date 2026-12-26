@@ -65,9 +65,12 @@ class CityScapes(BaseDataset):
         self.lb_ignore = 255
         self.lb_map = np.arange(256).astype(np.uint8)
         for el in labels_info:
+            if el['trainId'] < 0:
+                self.lb_map[el['id']] = self.lb_ignore
+                continue
             self.lb_map[el['id']] = el['trainId']
 
-        if model_type == 'bisenetv2':
+        if 'bisenet' in model_type:
             self.to_tensor = T.ToTensor(
                 mean=(0.3257, 0.3690, 0.3223), # city, rgb
                 std=(0.2112, 0.2148, 0.2115),
@@ -87,6 +90,7 @@ class CityScapes(BaseDataset):
         else:
             raise ValueError(f'Unsupported model type specified {model_type}')
 
+        
 
 if __name__ == "__main__":
     from tqdm import tqdm
